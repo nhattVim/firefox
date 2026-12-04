@@ -663,6 +663,34 @@ if [ "$menu_choice" = "1" ]; then
         echo "-> Custom CSS styles and user.js settings have been applied."
     fi
     echo "=========================================================="
+
+    if [ "$install_css" = true ]; then
+        theme_url="https://addons.mozilla.org/en-US/firefox/addon/dark-nivgvrv/"
+        echo "Recommended Dark theme add-on:"
+        echo "  $theme_url"
+        read -p "Open Firefox to install this Dark theme now? (y/N): " open_theme </dev/tty
+        if [[ "$open_theme" =~ ^[yY] ]]; then
+            if [[ "$OSTYPE" == "darwin"* ]]; then
+                if [[ -n "$ffDir" && ! -d "$ffDir/../MacOS/firefox" && -x "$ffDir/../MacOS/firefox" ]]; then
+                    nohup "$ffDir/../MacOS/firefox" --profile "$profileDir" "$theme_url" </dev/null >/dev/null 2>&1 &
+                elif command -v open >/dev/null 2>&1; then
+                    open -a Firefox "$theme_url" >/dev/null 2>&1 &
+                fi
+            else
+                if [[ -n "$ffDir" && ! -d "$ffDir/firefox" && -x "$ffDir/firefox" ]]; then
+                    nohup "$ffDir/firefox" --profile "$profileDir" "$theme_url" </dev/null >/dev/null 2>&1 &
+                elif command -v firefox >/dev/null 2>&1; then
+                    nohup firefox --profile "$profileDir" "$theme_url" </dev/null >/dev/null 2>&1 &
+                elif command -v flatpak >/dev/null 2>&1 && flatpak info org.mozilla.firefox >/dev/null 2>&1; then
+                    nohup flatpak run org.mozilla.firefox --profile "$profileDir" "$theme_url" </dev/null >/dev/null 2>&1 &
+                elif command -v xdg-open >/dev/null 2>&1; then
+                    nohup xdg-open "$theme_url" </dev/null >/dev/null 2>&1 &
+                else
+                    echo "Could not launch Firefox automatically. Please open the URL above in Firefox."
+                fi
+            fi
+        fi
+    fi
 fi
 
 # ------------------------------------------------------------------------------

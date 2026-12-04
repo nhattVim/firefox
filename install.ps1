@@ -565,6 +565,21 @@ if ($menuChoice -eq "1") {
         Write-Host "-> Custom CSS styles and user.js settings have been applied."
     }
     Write-Host "==========================================================" -ForegroundColor Cyan
+
+    if ($installCss) {
+        $themeUrl = "https://addons.mozilla.org/en-US/firefox/addon/dark-nivgvrv/"
+        Write-Host "Recommended Dark theme add-on:" -ForegroundColor Yellow
+        Write-Host "  $themeUrl" -ForegroundColor Gray
+        $openTheme = Read-Host "Open Firefox to install this Dark theme now? (y/N)"
+        if ($openTheme -match "^[yY]") {
+            $ffExe = if ($ffDir -and (Test-Path "$ffDir\firefox.exe")) { "$ffDir\firefox.exe" } else { $null }
+            if ($ffExe) {
+                Start-Process -FilePath $ffExe -ArgumentList @("-profile", "`"$profileDir`"", "`"$themeUrl`"")
+            } else {
+                Start-Process $themeUrl
+            }
+        }
+    }
 }
 
 # ------------------------------------------------------------------------------

@@ -45,6 +45,12 @@
     min-height: var(--urlbar-height);
 }
 
+/* Lift #navigator-toolbox & #nav-bar above #browser (browser-shared.css sets z-index: 0 on #navigator-toolbox) */
+:root:has(#urlbar[open]) #navigator-toolbox,
+:root:has(#urlbar[open]) #nav-bar {
+    z-index: 99999 !important;
+}
+
 /* Floating Urlbar Layout when open */
 #urlbar[open] {
     --urlbar-height: 48px !important;
@@ -68,7 +74,7 @@
     margin-inline: auto !important;
     margin-block: 0 !important;
     bottom: auto !important;
-    width: 680px !important;
+    width: 760px !important;
     max-width: 90vw !important;
     z-index: 99999 !important;
     animation: spotlightFadeIn 0.15s ease-out forwards;
@@ -93,8 +99,47 @@
     backdrop-filter: blur(20px) !important;
 }
 
+#urlbar[open] > .urlbar-background {
+    inset-inline: 0 !important;
+    inset-block-start: 0 !important;
+    inset-block-end: -64px !important;
+    clip-path: inset(-64px -64px 64px) !important;
+    border-start-start-radius: 12px !important;
+    border-start-end-radius: 12px !important;
+    border-end-start-radius: 0 !important;
+    border-end-end-radius: 0 !important;
+}
+
+#urlbar[open][noresults] > .urlbar-background {
+    border-radius: 12px !important;
+    inset-block-end: 0 !important;
+    clip-path: none !important;
+}
+
 #urlbar[open] > .urlbarView:popover-open {
+    margin: 0 !important;
+    width: 100% !important;
+    box-sizing: border-box !important;
     animation: spotlightViewFadeIn 0.15s ease-out forwards;
+}
+
+#urlbar[open]:not([noresults]) > .urlbarView:popover-open {
+    padding: 0 6px 6px !important;
+}
+
+#urlbar[open][noresults] > .urlbarView:popover-open {
+    padding: 0 !important;
+}
+
+#urlbar[open] > .urlbarView > .urlbarView-background {
+    inset-inline: 0 !important;
+    inset-block-start: -64px !important;
+    inset-block-end: 0 !important;
+    clip-path: inset(64px -64px -64px) !important;
+    border-start-start-radius: 0 !important;
+    border-start-end-radius: 0 !important;
+    border-end-start-radius: 12px !important;
+    border-end-end-radius: 12px !important;
 }
 
 /* Input container size and padding inside the floating bar */
@@ -102,6 +147,8 @@
     height: 48px !important;
     padding-block: 0px !important;
     padding-inline: 12px !important;
+    border: none !important;
+    outline: none !important;
 }
 
 /* Increase font size slightly in floating mode */
