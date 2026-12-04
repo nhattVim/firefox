@@ -17,46 +17,88 @@
     }
 }
 
-/* Spotlight Slide-down & Scale-up Animation */
+/* Spotlight Slide-down & Fade-in Animation (avoid transform so anchor positioning stays aligned) */
 @keyframes spotlightFadeIn {
     from {
         opacity: 0;
-        transform: translateX(-50%) translateY(-10px) scale(0.98);
+        margin-top: -10px;
     }
 
     to {
         opacity: 1;
-        transform: translateX(-50%) translateY(0) scale(1);
+        margin-top: 0;
     }
 }
 
-/* Floating Urlbar Layout when focused */
+@keyframes spotlightViewFadeIn {
+    from {
+        opacity: 0;
+    }
+
+    to {
+        opacity: 1;
+    }
+}
+
+/* Keep nav-bar container height stable when urlbar becomes position: fixed */
+#urlbar-container {
+    min-height: var(--urlbar-height);
+}
+
+/* Floating Urlbar Layout when open */
 #urlbar[open] {
+    --urlbar-height: 48px !important;
+    --urlbar-background-color-focus: var(--urlbar-focused-bg) !important;
+    --urlbar-background-border-open: 1px solid var(--urlbar-focused-border) !important;
+    --urlbar-background-border-radius: 12px !important;
+    --urlbar-background-border-top-radius-open: 12px !important;
+    --urlbar-background-box-shadow-open: 0 20px 40px rgba(0, 0, 0, 0.4) !important;
+    --urlbar-background-outline-focused: none !important;
+    --urlbar-input-container-outline-open: none !important;
+    --urlbar-input-container-outline-open-focused: none !important;
+    --urlbar-background-overhang-open: 0px !important;
+    --urlbar-input-growth-open-inline: 0px !important;
+    --urlbar-input-growth-open-block: 0px !important;
+    --urlbar-joint-background-overlap: 64px !important;
+    --urlbar-joint-background-shadow-margin: 64px !important;
+
     position: fixed !important;
     top: 15vh !important;
-    left: 50% !important;
-    transform: translateX(-50%) !important;
+    inset-inline: 0 !important;
+    margin-inline: auto !important;
+    margin-block: 0 !important;
+    bottom: auto !important;
     width: 680px !important;
     max-width: 90vw !important;
     z-index: 99999 !important;
-    margin: 0 !important;
-    right: unset !important;
-    bottom: unset !important;
     animation: spotlightFadeIn 0.15s ease-out forwards;
 }
 
-#urlbar[open]>#urlbar-background {
+/* Full-screen spotlight backdrop (since .urlbar-background uses clip-path in newer Firefox) */
+#urlbar[open]:not([variant-b])::before {
+    content: "" !important;
+    position: fixed !important;
+    inset: 0 !important;
+    z-index: -1 !important;
+    background-color: var(--urlbar-focused-backdrop) !important;
+    pointer-events: none !important;
+}
+
+/* Joint background halves: top (.urlbar-background) & popover bottom (.urlbarView-background) */
+#urlbar[open] > .urlbar-background,
+#urlbar[open] > .urlbarView > .urlbarView-background {
     background-color: var(--urlbar-focused-bg) !important;
-    box-shadow:
-        0 0 0 100vmax var(--urlbar-focused-backdrop),
-        0 20px 40px rgba(0, 0, 0, 0.4) !important;
     border: 1px solid var(--urlbar-focused-border) !important;
+    box-shadow: 0 20px 40px rgba(0, 0, 0, 0.4) !important;
     backdrop-filter: blur(20px) !important;
-    border-radius: 12px !important;
+}
+
+#urlbar[open] > .urlbarView:popover-open {
+    animation: spotlightViewFadeIn 0.15s ease-out forwards;
 }
 
 /* Input container size and padding inside the floating bar */
-#urlbar[open]>#urlbar-input-container {
+#urlbar[open] > .urlbar-input-container {
     height: 48px !important;
     padding-block: 0px !important;
     padding-inline: 12px !important;
@@ -68,7 +110,7 @@
 }
 
 /* Results panel styles */
-#urlbar-results {
+#urlbar[open] > .urlbarView > .urlbarView-results {
     border-top: 1px solid var(--urlbar-results-border) !important;
     margin-top: 5px !important;
 }
@@ -80,7 +122,7 @@
 }
 
 /* Dim other navigation bar elements (buttons, extensions, etc.) */
-:root:has(#urlbar[open]) #nav-bar :is(toolbarbutton, #urlbar-container ~ *) {
+:root:has(#urlbar[open]) #nav-bar :is(toolbarbutton:not(#urlbar *), #urlbar-container ~ *) {
     opacity: 0.25 !important;
 }
 
@@ -90,6 +132,6 @@
     transition: filter 0.15s ease-out !important;
 }
 
-#nav-bar :is(toolbarbutton, #urlbar-container ~ *) {
+#nav-bar :is(toolbarbutton:not(#urlbar *), #urlbar-container ~ *) {
     transition: opacity 0.15s ease-out !important;
 }

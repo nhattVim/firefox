@@ -1,9 +1,9 @@
 #!/bin/bash
 # ==============================================================================
 # Script: install.sh
-# Description: Customization Toolkit for Firefox - Installs AutoConfig loader,
-#              Second Sidebar, user.js, and custom chrome files with robust
-#              multi-profile support and complete uninstallation logic.
+# Description: Customization Toolkit for Firefox - Separately installs or
+#              uninstalls custom CSS/user.js and AutoConfig (fx-autoconfig +
+#              Second Sidebar) with multi-profile support.
 # Author: nhattVim
 # Language: English
 # ==============================================================================
@@ -26,7 +26,7 @@ check_firefox_running() {
     if [ "$running" = true ]; then
         echo -e "\033[1;33m[WARNING] Firefox is currently running!\033[0m"
         echo -e "\033[1;33mPlease close Firefox completely to avoid locked files, caching issues, or write failures.\033[0m"
-        read -p "Have you closed Firefox? (Y to continue, N to cancel): " choice
+        read -p "Have you closed Firefox? (Y to continue, N to cancel): " choice </dev/tty
         if [[ ! "$choice" =~ ^[yY] ]]; then
             echo -e "\033[1;31mOperation cancelled by user.\033[0m"
             exit 1
@@ -55,9 +55,9 @@ download_github_repo() {
     echo " -> Detecting default branch from GitHub API..."
 
     if command -v curl >/dev/null 2>&1; then
-        default_branch=$(curl -fsSL "$api_url" | grep '"default_branch"' | cut -d '"' -f4)
+        default_branch=$(curl -fsSL "$api_url" 2>/dev/null | grep '"default_branch"' | cut -d '"' -f4 || true)
     elif command -v wget >/dev/null 2>&1; then
-        default_branch=$(wget -qO- "$api_url" | grep '"default_branch"' | cut -d '"' -f4)
+        default_branch=$(wget -qO- "$api_url" 2>/dev/null | grep '"default_branch"' | cut -d '"' -f4 || true)
     else
         echo -e "\033[1;31m[ERROR] Neither curl nor wget is installed.\033[0m" >&2
         exit 1
@@ -96,20 +96,17 @@ download_github_repo() {
     fi
 }
 
-# Helper function to detect Firefox Installation Directory
-get_firefox_install_dir() {
+# Helper function to auto-detect Firefox Installation Directory (silent on miss)
+detect_firefox_install_dir_auto() {
     local ff_dir=""
 
-    # 1. Detect from OS
     if [[ "$OSTYPE" == "darwin"* ]]; then
-        # macOS standard path
         local mac_path="/Applications/Firefox.app/Contents/Resources"
         if [[ -d "$mac_path" ]]; then
             ff_dir="$mac_path"
             echo " -> Detected Firefox directory on macOS: $ff_dir" >&2
         fi
     else
-        # Linux standard paths
         local linux_paths=(
             "/usr/lib/firefox"
             "/usr/lib64/firefox"
@@ -126,6 +123,17 @@ get_firefox_install_dir() {
         done
     fi
 
+    echo "$ff_dir"
+}
+
+# Helper function to obtain Firefox Installation Directory (prompts if needed)
+get_firefox_install_dir() {
+    local ff_dir="$1"
+
+    if [[ -z "$ff_dir" ]]; then
+        ff_dir=$(detect_firefox_install_dir_auto)
+    fi
+
     if [[ -z "$ff_dir" ]]; then
         echo -e "\033[1;33m[WARNING] Could not automatically locate Firefox installation folder.\033[0m" >&2
         read -p "Please enter the Firefox installation path manually (where config.js should be placed): " ff_dir </dev/tty
@@ -134,7 +142,7 @@ get_firefox_install_dir() {
         ff_dir="${ff_dir%\'}"
         ff_dir="${ff_dir#\'}"
         ff_dir="${ff_dir%/}"
-        if [[ ! -d "$ff_dir" ]]; then
+        if [[ -z "$ff_dir" || ! -d "$ff_dir" ]]; then
             echo -e "\033[1;31m[ERROR] Directory does not exist: $ff_dir\033[0m" >&2
             exit 1
         fi
@@ -161,12 +169,27 @@ mkdir_install_dir() {
 copy_to_install_dir() {
     local src="$1"
     local dest="$2"
-    if [[ -w "$(dirname "$dest")" || -w "$dest" ]]; then
+    if [[ -w "$(dirname "$dest")" && ( ! -e "$dest" || -w "$dest" ) ]]; then
         cp -f "$src" "$dest"
     else
         echo " -> Copying to $dest requires administrator privileges (sudo)..."
         sudo cp -f "$src" "$dest"
     fi
+}
+
+# Helper function to remove file with sudo if necessary
+remove_from_install_dir() {
+    local file="$1"
+    if [[ ! -f "$file" ]]; then
+        return
+    fi
+    if [[ -w "$(dirname "$file")" ]]; then
+        rm -f "$file"
+    else
+        echo " -> Removing $file requires administrator privileges (sudo)..."
+        sudo rm -f "$file"
+    fi
+    echo "    -> Removed: $file"
 }
 
 # Helper function to discover and choose Firefox Profile
@@ -196,7 +219,7 @@ choose_profile() {
         profile_dir="${profile_dir%\'}"
         profile_dir="${profile_dir#\'}"
         profile_dir="${profile_dir%/}"
-        if [[ ! -d "$profile_dir" ]]; then
+        if [[ -z "$profile_dir" || ! -d "$profile_dir" ]]; then
             echo -e "\033[1;31m[ERROR] Directory does not exist: $profile_dir\033[0m" >&2
             exit 1
         fi
@@ -208,31 +231,59 @@ choose_profile() {
 
     local names=()
     local paths=()
+    local raw_paths=()
     local is_defaults=()
+    local install_defaults=()
+
+    # Helper to parse [Install*] Default=... from profiles.ini and installs.ini
+    for ini_file in "$profiles_ini" "$firefox_data_dir/installs.ini"; do
+        if [[ -f "$ini_file" ]]; then
+            local sec_type=""
+            while IFS= read -r line || [[ -n "$line" ]]; do
+                line=$(printf '%s' "$line" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+                if [[ "$line" =~ ^\[Install.*\]$ ]]; then
+                    sec_type="install"
+                elif [[ "$line" =~ ^\[.*\]$ ]]; then
+                    sec_type="other"
+                elif [[ "$sec_type" == "install" && "$line" =~ ^Default= ]]; then
+                    local def_val="${line#Default=}"
+                    if [[ -n "$def_val" ]]; then
+                        install_defaults+=("$def_val")
+                    fi
+                fi
+            done <"$ini_file"
+        fi
+    done
 
     # 1. Discover local portable profiles
-    if [[ -d "$ff_dir/profile" ]]; then
-        names+=("Local Portable / Scoop Profile")
-        paths+=("$ff_dir/profile")
-        is_defaults+=("1")
-    elif [[ -d "$ff_dir/Data/profile" ]]; then
-        names+=("Local Portable / Scoop Profile")
-        paths+=("$ff_dir/Data/profile")
-        is_defaults+=("1")
+    if [[ -n "$ff_dir" ]]; then
+        if [[ -d "$ff_dir/profile" ]]; then
+            names+=("Local Portable / Scoop Profile")
+            paths+=("$ff_dir/profile")
+            raw_paths+=("")
+            is_defaults+=("1")
+        elif [[ -d "$ff_dir/Data/profile" ]]; then
+            names+=("Local Portable / Scoop Profile")
+            paths+=("$ff_dir/Data/profile")
+            raw_paths+=("")
+            is_defaults+=("1")
+        fi
     fi
 
-    # 2. Parse profiles.ini
+    # 2. Parse profiles.ini ([Profile*] sections)
     if [[ -f "$profiles_ini" ]]; then
+        local in_profile=false
         local current_name=""
         local current_path=""
         local current_is_relative=""
         local current_default=""
 
         while IFS= read -r line || [[ -n "$line" ]]; do
-            line=$(echo "$line" | tr -d '\r' | xargs)
-            if [[ "$line" =~ ^\[Profile ]]; then
-                if [[ -n "$current_name" && -n "$current_path" ]]; then
+            line=$(printf '%s' "$line" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+            if [[ "$line" =~ ^\[.*\]$ ]]; then
+                if [[ "$in_profile" == true && -n "$current_name" && -n "$current_path" ]]; then
                     names+=("$current_name")
+                    raw_paths+=("$current_path")
                     if [[ "$current_is_relative" == "1" ]]; then
                         paths+=("$firefox_data_dir/$current_path")
                     else
@@ -240,24 +291,32 @@ choose_profile() {
                     fi
                     is_defaults+=("$current_default")
                 fi
+                if [[ "$line" =~ ^\[Profile.*\]$ ]]; then
+                    in_profile=true
+                else
+                    in_profile=false
+                fi
                 current_name=""
                 current_path=""
                 current_is_relative=""
                 current_default=""
-            elif [[ "$line" =~ ^Name= ]]; then
-                current_name="${line#Name=}"
-            elif [[ "$line" =~ ^Path= ]]; then
-                current_path="${line#Path=}"
-            elif [[ "$line" =~ ^IsRelative= ]]; then
-                current_is_relative="${line#IsRelative=}"
-            elif [[ "$line" =~ ^Default= ]]; then
-                current_default="${line#Default=}"
+            elif [[ "$in_profile" == true ]]; then
+                if [[ "$line" =~ ^Name= ]]; then
+                    current_name="${line#Name=}"
+                elif [[ "$line" =~ ^Path= ]]; then
+                    current_path="${line#Path=}"
+                elif [[ "$line" =~ ^IsRelative= ]]; then
+                    current_is_relative="${line#IsRelative=}"
+                elif [[ "$line" =~ ^Default= ]]; then
+                    current_default="${line#Default=}"
+                fi
             fi
         done <"$profiles_ini"
 
         # Add last section
-        if [[ -n "$current_name" && -n "$current_path" ]]; then
+        if [[ "$in_profile" == true && -n "$current_name" && -n "$current_path" ]]; then
             names+=("$current_name")
+            raw_paths+=("$current_path")
             if [[ "$current_is_relative" == "1" ]]; then
                 paths+=("$firefox_data_dir/$current_path")
             else
@@ -265,6 +324,23 @@ choose_profile() {
             fi
             is_defaults+=("$current_default")
         fi
+    fi
+
+    # If [Install*] Default= exists, prefer it over legacy [Profile*] Default=1
+    if [[ ${#install_defaults[@]} -gt 0 ]]; then
+        for i in "${!paths[@]}"; do
+            # Keep portable profile default flag untouched if raw_paths is empty
+            if [[ -z "${raw_paths[$i]}" ]]; then
+                continue
+            fi
+            is_defaults[$i]="0"
+            for idef in "${install_defaults[@]}"; do
+                if [[ "${raw_paths[$i]}" == "$idef" || "${paths[$i]}" == "$idef" || "${paths[$i]}" == "$firefox_data_dir/$idef" ]]; then
+                    is_defaults[$i]="1"
+                    break
+                fi
+            done
+        done
     fi
 
     # 3. Fallback: Check Profiles directory directly if parsing profiles.ini yielded nothing
@@ -295,7 +371,7 @@ choose_profile() {
         profile_dir="${profile_dir%\'}"
         profile_dir="${profile_dir#\'}"
         profile_dir="${profile_dir%/}"
-        if [[ ! -d "$profile_dir" ]]; then
+        if [[ -z "$profile_dir" || ! -d "$profile_dir" ]]; then
             echo -e "\033[1;31m[ERROR] Directory does not exist: $profile_dir\033[0m" >&2
             exit 1
         fi
@@ -352,8 +428,8 @@ clear
 echo "=========================================================="
 echo "        FIREFOX CUSTOMIZATION TOOLKIT (UNIX)              "
 echo "=========================================================="
-echo " 1. Install Customizations (Autoconfig, Sidebar, user.js & chrome)"
-echo " 2. Uninstall Customizations (Restore Firefox to original state)"
+echo " 1. Install Customizations"
+echo " 2. Uninstall Customizations"
 echo " 3. Exit"
 echo "=========================================================="
 
@@ -367,17 +443,98 @@ if [ "$menu_choice" = "3" ]; then
     exit 0
 fi
 
+# Sub-selection: separate fx-autoconfig (+ Second Sidebar) and CSS (user.js + chrome)
+install_css=false
+install_autoconfig=false
+uninstall_css=false
+uninstall_autoconfig=false
+
+if [ "$menu_choice" = "1" ]; then
+    echo ""
+    echo "----------------------------------------------------------"
+    echo " Select what to install:"
+    echo "  1. Full Install (CSS & user.js + fx-autoconfig & Second Sidebar)"
+    echo "  2. CSS & user.js only (Skip fx-autoconfig)"
+    echo "  3. fx-autoconfig & Second Sidebar only (Skip CSS & user.js)"
+    echo "  4. Cancel"
+    echo "----------------------------------------------------------"
+
+    sub_choice=""
+    while [[ ! "$sub_choice" =~ ^[1-4]$ ]]; do
+        read -p "Enter your choice (1-4): " sub_choice </dev/tty
+    done
+
+    case "$sub_choice" in
+        1)
+            install_css=true
+            install_autoconfig=true
+            ;;
+        2)
+            install_css=true
+            ;;
+        3)
+            install_autoconfig=true
+            ;;
+        4)
+            echo "Operation cancelled."
+            exit 0
+            ;;
+    esac
+elif [ "$menu_choice" = "2" ]; then
+    echo ""
+    echo "----------------------------------------------------------"
+    echo " Select what to uninstall:"
+    echo "  1. Uninstall All (CSS & user.js + fx-autoconfig & Second Sidebar)"
+    echo "  2. Uninstall CSS & user.js only"
+    echo "  3. Uninstall fx-autoconfig & Second Sidebar only"
+    echo "  4. Cancel"
+    echo "----------------------------------------------------------"
+
+    sub_choice=""
+    while [[ ! "$sub_choice" =~ ^[1-4]$ ]]; do
+        read -p "Enter your choice (1-4): " sub_choice </dev/tty
+    done
+
+    case "$sub_choice" in
+        1)
+            uninstall_css=true
+            uninstall_autoconfig=true
+            ;;
+        2)
+            uninstall_css=true
+            ;;
+        3)
+            uninstall_autoconfig=true
+            ;;
+        4)
+            echo "Operation cancelled."
+            exit 0
+            ;;
+    esac
+fi
+
 # Requirements & processes check
-check_requirements
+if [ "$menu_choice" = "1" ]; then
+    check_requirements
+fi
 check_firefox_running
 
-# Detect installation folder
-ffDir=$(get_firefox_install_dir | tail -n 1)
+# Detect Firefox installation directory (only strictly required for fx-autoconfig)
+ffDir=$(detect_firefox_install_dir_auto)
 ffDir="${ffDir%/}"
 
+if [ "$install_autoconfig" = true ] || [ "$uninstall_autoconfig" = true ]; then
+    ffDir=$(get_firefox_install_dir "$ffDir")
+    ffDir="${ffDir%/}"
+fi
+
 # Detect and choose profile
-profileDir=$(choose_profile "$ffDir" | tail -n 1)
+profileDir=$(choose_profile "$ffDir")
 profileDir="${profileDir%/}"
+if [[ -z "$profileDir" || ! -d "$profileDir" ]]; then
+    echo -e "\033[1;31m[ERROR] Invalid Firefox profile directory.\033[0m" >&2
+    exit 1
+fi
 chromeDir="${profileDir}/chrome"
 
 # ------------------------------------------------------------------------------
@@ -388,100 +545,101 @@ if [ "$menu_choice" = "1" ]; then
     echo "               PERFORMING INSTALLATION...                 "
     echo "=========================================================="
 
-    # Ensure chrome dir exists
     mkdir -p "$chromeDir"
 
-    # Setup temp workspace
     tempDir="${chromeDir}/temp_install"
     if [ -d "$tempDir" ]; then
         rm -rf "$tempDir"
     fi
     mkdir -p "$tempDir"
 
-    # 1. Download & Deploy fx-autoconfig
-    echo -e "\n[1/4] Installing AutoConfig script loader (fx-autoconfig)..."
-    autoconfigZip="${tempDir}/autoconfig.zip"
-    autoconfigExtract="${tempDir}/autoconfig_extracted"
-    mkdir -p "$autoconfigExtract"
-
-    if ! download_github_repo "https://github.com/MrOtherGuy/fx-autoconfig" "$autoconfigZip"; then
-        rm -rf "$tempDir"
-        echo "[ERROR] Failed to download fx-autoconfig" >&2
-        exit 1
+    total_steps=1 # Cleanup & cache clear
+    if [ "$install_autoconfig" = true ]; then
+        total_steps=$((total_steps + 2)) # fx-autoconfig + firefox-second-sidebar
     fi
-    unzip -q -o "$autoconfigZip" -d "$autoconfigExtract"
-
-    extractedRoot=$(find "$autoconfigExtract" -maxdepth 1 -mindepth 1 -type d | head -n 1)
-
-    # Copy program files
-    mkdir_install_dir "$ffDir/defaults/pref"
-    copy_to_install_dir "$extractedRoot/program/config.js" "$ffDir/config.js"
-    copy_to_install_dir "$extractedRoot/program/defaults/pref/config-prefs.js" "$ffDir/defaults/pref/config-prefs.js"
-
-    # Copy utils into chrome/utils/
-    mkdir -p "$chromeDir/utils"
-    cp -rf "$extractedRoot"/profile/chrome/utils/* "$chromeDir/utils/"
-    echo "    -> Installed AutoConfig loader successfully."
-
-    # 2. Download & Deploy firefox-second-sidebar
-    echo -e "\n[2/4] Installing firefox-second-sidebar..."
-    sidebarZip="${tempDir}/sidebar.zip"
-    sidebarExtract="${tempDir}/sidebar_extracted"
-    mkdir -p "$sidebarExtract"
-
-    if ! download_github_repo "https://github.com/aminought/firefox-second-sidebar" "$sidebarZip"; then
-        rm -rf "$tempDir"
-        echo "[ERROR] Failed to download firefox-second-sidebar" >&2
-        exit 1
+    if [ "$install_css" = true ]; then
+        total_steps=$((total_steps + 1)) # custom chrome & user.js
     fi
-    unzip -q -o "$sidebarZip" -d "$sidebarExtract"
+    current_step=0
 
-    sidebarRoot=$(find "$sidebarExtract" -maxdepth 1 -mindepth 1 -type d | head -n 1)
-    sidebarSrcPath="${sidebarRoot}/src"
+    # Download & Deploy fx-autoconfig + firefox-second-sidebar (if selected)
+    if [ "$install_autoconfig" = true ]; then
+        current_step=$((current_step + 1))
+        echo -e "\n[${current_step}/${total_steps}] Installing AutoConfig script loader (fx-autoconfig)..."
+        autoconfigZip="${tempDir}/autoconfig.zip"
+        autoconfigExtract="${tempDir}/autoconfig_extracted"
+        mkdir -p "$autoconfigExtract"
 
-    # Ensure JS folder exists
-    mkdir -p "$chromeDir/JS"
+        if ! download_github_repo "https://github.com/MrOtherGuy/fx-autoconfig" "$autoconfigZip"; then
+            rm -rf "$tempDir"
+            echo "[ERROR] Failed to download fx-autoconfig" >&2
+            exit 1
+        fi
+        unzip -q -o "$autoconfigZip" -d "$autoconfigExtract"
 
-    # Copy files into chrome/JS/
-    cp -f "$sidebarSrcPath/second_sidebar.uc.mjs" "$chromeDir/JS/second_sidebar.uc.mjs"
-    cp -rf "$sidebarSrcPath/second_sidebar" "$chromeDir/JS/"
-    echo "    -> Installed firefox-second-sidebar into chrome/JS/ successfully."
+        extractedRoot=$(find "$autoconfigExtract" -maxdepth 1 -mindepth 1 -type d | head -n 1)
 
-    # 3. Download & Deploy custom chrome and user.js from nhattVim/firefox
-    echo -e "\n[3/4] Fetching custom chrome and user.js from nhattVim/firefox..."
-    nhattZip="${tempDir}/nhatt.zip"
-    nhattExtract="${tempDir}/nhatt_extracted"
-    mkdir -p "$nhattExtract"
+        mkdir_install_dir "$ffDir/defaults/pref"
+        copy_to_install_dir "$extractedRoot/program/config.js" "$ffDir/config.js"
+        copy_to_install_dir "$extractedRoot/program/defaults/pref/config-prefs.js" "$ffDir/defaults/pref/config-prefs.js"
 
-    if ! download_github_repo "https://github.com/nhattVim/firefox" "$nhattZip"; then
-        rm -rf "$tempDir"
-        echo "[ERROR] Failed to download custom configurations from nhattVim/firefox" >&2
-        exit 1
-    fi
-    unzip -q -o "$nhattZip" -d "$nhattExtract"
+        mkdir -p "$chromeDir/utils"
+        cp -rf "$extractedRoot"/profile/chrome/utils/* "$chromeDir/utils/"
+        echo "    -> Installed AutoConfig loader successfully."
 
-    nhattRoot=$(find "$nhattExtract" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+        current_step=$((current_step + 1))
+        echo -e "\n[${current_step}/${total_steps}] Installing firefox-second-sidebar..."
+        sidebarZip="${tempDir}/sidebar.zip"
+        sidebarExtract="${tempDir}/sidebar_extracted"
+        mkdir -p "$sidebarExtract"
 
-    # Copy user.js to profile root
-    if [ -f "$nhattRoot/src/user.js" ]; then
-        cp -f "$nhattRoot/src/user.js" "$profileDir/user.js"
-        echo "    -> Deployed user.js to profile root folder."
+        if ! download_github_repo "https://github.com/aminought/firefox-second-sidebar" "$sidebarZip"; then
+            rm -rf "$tempDir"
+            echo "[ERROR] Failed to download firefox-second-sidebar" >&2
+            exit 1
+        fi
+        unzip -q -o "$sidebarZip" -d "$sidebarExtract"
+
+        sidebarRoot=$(find "$sidebarExtract" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+        sidebarSrcPath="${sidebarRoot}/src"
+
+        mkdir -p "$chromeDir/JS"
+        cp -f "$sidebarSrcPath/second_sidebar.uc.mjs" "$chromeDir/JS/second_sidebar.uc.mjs"
+        cp -rf "$sidebarSrcPath/second_sidebar" "$chromeDir/JS/"
+        echo "    -> Installed firefox-second-sidebar into chrome/JS/ successfully."
     fi
 
-    # Copy blurNewTabUrlbar.uc.mjs to chrome/JS/
-    # if [ -f "$nhattRoot/src/blurNewTabUrlbar.uc.mjs" ]; then
-    #     cp -f "$nhattRoot/src/blurNewTabUrlbar.uc.mjs" "$chromeDir/JS/blurNewTabUrlbar.uc.mjs"
-    #     echo "    -> Deployed blurNewTabUrlbar.uc.mjs to chrome/JS/ successfully."
-    # fi
+    # Download & Deploy custom CSS and user.js (if selected)
+    if [ "$install_css" = true ]; then
+        current_step=$((current_step + 1))
+        echo -e "\n[${current_step}/${total_steps}] Fetching custom CSS chrome and user.js from nhattVim/firefox..."
+        nhattZip="${tempDir}/nhatt.zip"
+        nhattExtract="${tempDir}/nhatt_extracted"
+        mkdir -p "$nhattExtract"
 
-    # Copy custom chrome contents to profile chrome/ folder
-    if [ -d "$nhattRoot/chrome" ]; then
-        cp -rf "$nhattRoot"/chrome/* "$chromeDir/"
-        echo "    -> Merged custom chrome files into profile chrome directory."
+        if ! download_github_repo "https://github.com/nhattVim/firefox" "$nhattZip"; then
+            rm -rf "$tempDir"
+            echo "[ERROR] Failed to download custom configurations from nhattVim/firefox" >&2
+            exit 1
+        fi
+        unzip -q -o "$nhattZip" -d "$nhattExtract"
+
+        nhattRoot=$(find "$nhattExtract" -maxdepth 1 -mindepth 1 -type d | head -n 1)
+
+        if [ -f "$nhattRoot/src/user.js" ]; then
+            cp -f "$nhattRoot/src/user.js" "$profileDir/user.js"
+            echo "    -> Deployed user.js to profile root folder."
+        fi
+
+        if [ -d "$nhattRoot/chrome" ]; then
+            cp -rf "$nhattRoot"/chrome/* "$chromeDir/"
+            echo "    -> Merged custom CSS chrome files into profile chrome directory."
+        fi
     fi
 
-    # 4. Cleanup & Cache Clear
-    echo -e "\n[4/4] Cleaning up temporary installation files and clearing startup cache..."
+    # Cleanup & Cache Clear
+    current_step=$((current_step + 1))
+    echo -e "\n[${current_step}/${total_steps}] Cleaning up temporary installation files and clearing startup cache..."
     rm -rf "$tempDir"
     echo "    -> Cleaned up temp workspace."
 
@@ -497,8 +655,13 @@ if [ "$menu_choice" = "1" ]; then
     echo "=========================================================="
     echo "Next steps to activate your customizations:"
     echo "1. Launch Firefox."
-    echo "2. Your persistent custom sidebar will be active immediately!"
-    echo "3. Click the '+' button in the sidebar dock to add Zalo, Messenger, etc."
+    if [ "$install_autoconfig" = true ]; then
+        echo "2. Your persistent custom sidebar will be active immediately!"
+        echo "3. Click the '+' button in the sidebar dock to add Zalo, Messenger, etc."
+    fi
+    if [ "$install_css" = true ]; then
+        echo "-> Custom CSS styles and user.js settings have been applied."
+    fi
     echo "=========================================================="
 fi
 
@@ -510,98 +673,103 @@ if [ "$menu_choice" = "2" ]; then
     echo "              PERFORMING UNINSTALLATION...                "
     echo "=========================================================="
 
-    # 1. Remove AutoConfig program files
-    echo "[1/3] Removing AutoConfig loader files..."
-    filesToRemove=(
-        "$ffDir/config.js"
-        "$ffDir/defaults/pref/config-prefs.js"
-    )
-    for file in "${filesToRemove[@]}"; do
-        if [ -f "$file" ]; then
-            if [ -w "$file" ]; then
-                rm -f "$file"
-            else
-                echo " -> Removing $file requires administrator privileges (sudo)..."
-                sudo rm -f "$file"
-            fi
-            echo "    -> Removed: $file"
+    total_steps=1 # Finalizing & cache clear
+    if [ "$uninstall_autoconfig" = true ]; then
+        total_steps=$((total_steps + 1))
+    fi
+    if [ "$uninstall_css" = true ]; then
+        total_steps=$((total_steps + 1))
+    fi
+    current_step=0
+
+    # 1. Remove fx-autoconfig & Second Sidebar files (if selected)
+    if [ "$uninstall_autoconfig" = true ]; then
+        current_step=$((current_step + 1))
+        echo -e "\n[${current_step}/${total_steps}] Removing fx-autoconfig & Second Sidebar files..."
+
+        remove_from_install_dir "$ffDir/config.js"
+        remove_from_install_dir "$ffDir/defaults/pref/config-prefs.js"
+
+        if [ -d "$chromeDir/utils" ]; then
+            rm -rf "$chromeDir/utils"
+            echo "    -> Removed: $chromeDir/utils"
         fi
-    done
 
-    # 2. Remove profile custom files
-    echo -e "\n[2/3] Removing custom profile modifications..."
+        jsDir="${chromeDir}/JS"
+        if [ -d "$jsDir" ]; then
+            if [ -f "$jsDir/second_sidebar.uc.mjs" ]; then
+                rm -f "$jsDir/second_sidebar.uc.mjs"
+                echo "    -> Removed: $jsDir/second_sidebar.uc.mjs"
+            fi
+            if [ -d "$jsDir/second_sidebar" ]; then
+                rm -rf "$jsDir/second_sidebar"
+                echo "    -> Removed: $jsDir/second_sidebar"
+            fi
 
-    # Remove user.js
-    if [ -f "$profileDir/user.js" ]; then
-        rm -f "$profileDir/user.js"
-        echo "    -> Removed: $profileDir/user.js"
+            if [ -z "$(ls -A "$jsDir")" ]; then
+                rm -rf "$jsDir"
+                echo "    -> Removed empty JS folder: $jsDir"
+            fi
+        fi
     fi
 
-    # Remove chrome/utils/ folder
-    if [ -d "$chromeDir/utils" ]; then
-        rm -rf "$chromeDir/utils"
-        echo "    -> Removed: $chromeDir/utils"
-    fi
+    # 2. Remove custom CSS & user.js files (if selected)
+    if [ "$uninstall_css" = true ]; then
+        current_step=$((current_step + 1))
+        echo -e "\n[${current_step}/${total_steps}] Removing custom CSS & user.js files..."
 
-    # Remove chrome/components/ folder
-    if [ -d "$chromeDir/components" ]; then
-        rm -rf "$chromeDir/components"
-        echo "    -> Removed: $chromeDir/components"
-    fi
+        if [ -f "$profileDir/user.js" ]; then
+            rm -f "$profileDir/user.js"
+            echo "    -> Removed: $profileDir/user.js"
+        fi
 
-    # Remove chrome/icons/ folder
-    if [ -d "$chromeDir/icons" ]; then
-        rm -rf "$chromeDir/icons"
-        echo "    -> Removed: $chromeDir/icons"
-    fi
+        if [ -d "$chromeDir/components" ]; then
+            rm -rf "$chromeDir/components"
+            echo "    -> Removed: $chromeDir/components"
+        fi
 
-    # Remove chrome/imgs/ folder
-    if [ -d "$chromeDir/imgs" ]; then
-        rm -rf "$chromeDir/imgs"
-        echo "    -> Removed: $chromeDir/imgs"
-    fi
+        if [ -d "$chromeDir/icons" ]; then
+            rm -rf "$chromeDir/icons"
+            echo "    -> Removed: $chromeDir/icons"
+        fi
 
-    # Remove userChrome.css and userContent.css if they exist
-    if [ -f "$chromeDir/userChrome.css" ]; then
-        rm -f "$chromeDir/userChrome.css"
-        echo "    -> Removed: $chromeDir/userChrome.css"
-    fi
-    if [ -f "$chromeDir/userContent.css" ]; then
-        rm -f "$chromeDir/userContent.css"
-        echo "    -> Removed: $chromeDir/userContent.css"
-    fi
+        if [ -d "$chromeDir/imgs" ]; then
+            rm -rf "$chromeDir/imgs"
+            echo "    -> Removed: $chromeDir/imgs"
+        fi
 
-    # Remove specific JS files and directories in chrome/JS/
-    jsDir="${chromeDir}/JS"
-    if [ -d "$jsDir" ]; then
-        rm -f "$jsDir/second_sidebar.uc.mjs"
-        # rm -f "$jsDir/blurNewTabUrlbar.uc.mjs"
-        # rm -f "$jsDir/blurNewTabUrlbar.uc.js"
-        rm -rf "$jsDir/second_sidebar"
-        echo "    -> Removed specific customization files in: $jsDir"
-
-        # If chrome/JS/ is empty, remove it too
-        if [ -z "$(ls -A "$jsDir")" ]; then
-            rm -rf "$jsDir"
-            echo "    -> Removed empty JS folder: $jsDir"
+        if [ -f "$chromeDir/userChrome.css" ]; then
+            rm -f "$chromeDir/userChrome.css"
+            echo "    -> Removed: $chromeDir/userChrome.css"
+        fi
+        if [ -f "$chromeDir/userContent.css" ]; then
+            rm -f "$chromeDir/userContent.css"
+            echo "    -> Removed: $chromeDir/userContent.css"
         fi
     fi
 
     # 3. Clear startup cache automatically
-    echo -e "\n[3/3] Finalizing uninstallation..."
+    current_step=$((current_step + 1))
+    echo -e "\n[${current_step}/${total_steps}] Finalizing uninstallation..."
     startupCache="${profileDir}/startupCache"
     if [ -d "$startupCache" ]; then
         rm -rf "$startupCache"
         echo "    -> Cleared Firefox startup cache automatically."
     fi
-    echo "    -> Customizations successfully removed."
+    echo "    -> Selected customizations successfully removed."
 
     # SUCCESS MESSAGE
     echo "=========================================================="
     echo -e "\033[1;32m           UNINSTALLATION COMPLETED SUCCESSFULLY!         \033[0m"
     echo "=========================================================="
-    echo "To fully restore your browser state:"
+    echo "To apply changes:"
     echo "1. Launch Firefox."
-    echo "2. Firefox will restart, completely clean and restored to original."
+    if [ "$uninstall_autoconfig" = true ] && [ "$uninstall_css" = true ]; then
+        echo "2. Firefox is completely clean and restored to its original state."
+    elif [ "$uninstall_autoconfig" = true ]; then
+        echo "2. fx-autoconfig & Second Sidebar have been removed (CSS & user.js kept)."
+    elif [ "$uninstall_css" = true ]; then
+        echo "2. Custom CSS & user.js have been removed (fx-autoconfig & Second Sidebar kept)."
+    fi
     echo "=========================================================="
 fi
