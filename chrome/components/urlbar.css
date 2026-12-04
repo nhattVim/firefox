@@ -2,7 +2,7 @@
 @media (prefers-color-scheme: dark) {
     :root {
         --urlbar-focused-bg: rgba(19, 18, 28, 0.95) !important;
-        --urlbar-focused-backdrop: rgba(0, 0, 0, 0.5) !important;
+        --urlbar-backdrop-brightness: 0.3 !important;
         --urlbar-focused-border: rgba(124, 101, 212, 0.4) !important;
         --urlbar-results-border: rgba(255, 255, 255, 0.08) !important;
     }
@@ -11,22 +11,20 @@
 @media (prefers-color-scheme: light) {
     :root {
         --urlbar-focused-bg: rgba(248, 248, 251, 0.95) !important;
-        --urlbar-focused-backdrop: rgba(0, 0, 0, 0.2) !important;
+        --urlbar-backdrop-brightness: 0.48 !important;
         --urlbar-focused-border: rgba(122, 135, 217, 0.4) !important;
         --urlbar-results-border: rgba(0, 0, 0, 0.08) !important;
     }
 }
 
-/* Spotlight Slide-down & Fade-in Animation (avoid transform so anchor positioning stays aligned) */
+/* Spotlight Fade-in Animation (compositor-only opacity to avoid layout reflow & anchor drift) */
 @keyframes spotlightFadeIn {
     from {
         opacity: 0;
-        margin-top: -10px;
     }
 
     to {
         opacity: 1;
-        margin-top: 0;
     }
 }
 
@@ -77,17 +75,7 @@
     width: 760px !important;
     max-width: 90vw !important;
     z-index: 99999 !important;
-    animation: spotlightFadeIn 0.15s ease-out forwards;
-}
-
-/* Full-screen spotlight backdrop (since .urlbar-background uses clip-path in newer Firefox) */
-#urlbar[open]:not([variant-b])::before {
-    content: "" !important;
-    position: fixed !important;
-    inset: 0 !important;
-    z-index: -1 !important;
-    background-color: var(--urlbar-focused-backdrop) !important;
-    pointer-events: none !important;
+    animation: spotlightFadeIn 0.1s ease-out forwards;
 }
 
 /* Joint background halves: top (.urlbar-background) & popover bottom (.urlbarView-background) */
@@ -96,7 +84,7 @@
     background-color: var(--urlbar-focused-bg) !important;
     border: 1px solid var(--urlbar-focused-border) !important;
     box-shadow: 0 20px 40px rgba(0, 0, 0, 0.4) !important;
-    backdrop-filter: blur(20px) !important;
+    transition: none !important;
 }
 
 #urlbar[open] > .urlbar-background {
@@ -120,7 +108,7 @@
     margin: 0 !important;
     width: 100% !important;
     box-sizing: border-box !important;
-    animation: spotlightViewFadeIn 0.15s ease-out forwards;
+    animation: spotlightViewFadeIn 0.1s ease-out forwards;
 }
 
 #urlbar[open]:not([noresults]) > .urlbarView:popover-open {
@@ -162,10 +150,10 @@
     margin-top: 5px !important;
 }
 
-/* Spotlight Mode: Dim & Blur surrounding elements */
+/* Spotlight Mode: Dim & Blur surrounding elements (static filter avoids per-frame full-viewport re-blur) */
 :root:has(#urlbar[open]) #browser,
 :root:has(#urlbar[open]) #TabsToolbar {
-    filter: blur(6px) brightness(0.6) !important;
+    filter: blur(4px) brightness(var(--urlbar-backdrop-brightness)) !important;
 }
 
 /* Dim other navigation bar elements (buttons, extensions, etc.) */
@@ -173,12 +161,7 @@
     opacity: 0.25 !important;
 }
 
-/* Smooth transitions when entering/leaving spotlight mode */
-#browser,
-#TabsToolbar {
-    transition: filter 0.15s ease-out !important;
-}
-
+/* Smooth opacity transition for nav-bar items (avoid transitioning full-viewport filter on #browser) */
 #nav-bar :is(toolbarbutton:not(#urlbar *), #urlbar-container ~ *) {
-    transition: opacity 0.15s ease-out !important;
+    transition: opacity 0.1s ease-out !important;
 }
